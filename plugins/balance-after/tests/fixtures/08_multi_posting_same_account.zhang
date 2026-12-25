@@ -1,0 +1,29 @@
+option "features.plugin" "true"
+option "operating_currency" "JPY"
+
+plugin "plugins/balance_after.lua"
+
+2026-12-01 00:00:00 open Assets:Transit:Suica JPY
+2026-12-01 00:00:00 open Expenses:Transport:Train JPY
+2026-12-01 00:00:00 open Equity:Opening JPY
+
+2026-12-01 00:00:00 * "Opening"
+  Assets:Transit:Suica 2000 JPY
+    balance_after: "2000 JPY"
+  Equity:Opening
+
+; Two postings to the same account in one transaction; balance_after is on the first posting
+; and must compare against the final post-transaction balance (2000 - 120 - 80 = 1800 JPY).
+2026-12-24 10:00:00 * "JR East" "Base fare + express surcharge"
+  Assets:Transit:Suica -120 JPY
+    balance_after: "1800 JPY"
+  Assets:Transit:Suica -80 JPY
+  Expenses:Transport:Train 200 JPY
+
+; Two postings to the same account in one transaction; balance_after is on the second posting
+; (1800 - 50 - 150 = 1600 JPY).
+2026-12-24 15:00:00 * "JR East" "Return split"
+  Assets:Transit:Suica -50 JPY
+  Assets:Transit:Suica -150 JPY
+    balance_after: "1600 JPY"
+  Expenses:Transport:Train 200 JPY

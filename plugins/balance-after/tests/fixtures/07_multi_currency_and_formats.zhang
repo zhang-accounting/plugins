@@ -1,0 +1,52 @@
+option "features.plugin" "true"
+option "operating_currency" "USD"
+
+plugin "plugins/balance_after.lua"
+
+2026-12-01 open Assets:Wallet JPY, USD
+2026-12-01 open Expenses:Food JPY, USD
+2026-12-01 open Equity:Opening JPY, USD
+
+2026-12-01 * "USD opening"
+  Assets:Wallet 1234.50 USD
+    balance_after: "  1,234.50   USD  "
+  Equity:Opening
+
+2026-12-02 * "JPY opening"
+  Assets:Wallet 1000 JPY
+    balance_after: "1000"
+  Equity:Opening
+
+; Exact decimal check: 1234.50 - 0.10 - 0.20 = 1234.20 (would drift in IEEE 754 float)
+2026-12-03 * "Small USD spend 1"
+  Assets:Wallet -0.10 USD
+    balance_after: "1,234.40"
+  Expenses:Food
+
+2026-12-04 * "Small USD spend 2"
+  Assets:Wallet -0.20 USD
+    balance_after: "1234.20 USD"
+  Expenses:Food
+
+; Negative balance check
+2026-12-05 * "Large JPY spend"
+  Assets:Wallet -1500 JPY
+    balance_after: "-500 JPY"
+  Expenses:Food
+
+; Zero balance check (currency disappears from inventory)
+2026-12-06 * "Back to zero JPY"
+  Assets:Wallet 500 JPY
+    balance_after: "0 JPY"
+  Equity:Opening
+
+; Invalid metadata formats -> BalanceAfterInvalid
+2026-12-07 * "Invalid non-numeric"
+  Assets:Wallet 100 JPY
+    balance_after: "not-a-number"
+  Equity:Opening
+
+2026-12-08 * "Invalid comma grouping"
+  Assets:Wallet 100 JPY
+    balance_after: "1,23 JPY"
+  Equity:Opening

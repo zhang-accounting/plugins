@@ -1,0 +1,36 @@
+option "features.plugin" "true"
+option "operating_currency" "JPY"
+
+plugin "plugins/balance_after.lua"
+  report: "all"
+
+2026-12-01 00:00:00 open Assets:Transit:Suica JPY
+2026-12-01 00:00:00 open Expenses:Transport:Train JPY
+2026-12-01 00:00:00 open Expenses:Food JPY
+2026-12-01 00:00:00 open Equity:Opening JPY
+
+2026-12-20 09:00:00 * "Opening"
+  Assets:Transit:Suica 3000 JPY
+    balance_after: "3000 JPY"
+  Equity:Opening
+
+2026-12-21 08:30:00 * "JR East" "Commute 1"
+  Assets:Transit:Suica -200 JPY
+    balance_after: "2800 JPY"
+  Expenses:Transport:Train
+
+; Unrecorded spend of -210 JPY happened between 2026-12-21 and 2026-12-22.
+2026-12-22 12:00:00 * "Konbini" "Lunch"
+  Assets:Transit:Suica -300 JPY
+    balance_after: "2290 JPY"
+  Expenses:Food
+
+2026-12-23 08:30:00 * "JR East" "Commute 2"
+  Assets:Transit:Suica -200 JPY
+    balance_after: "2090 JPY"
+  Expenses:Transport:Train
+
+2026-12-24 19:00:00 * "JR East" "Commute 3"
+  Assets:Transit:Suica -190 JPY
+    balance_after: "1900 JPY"
+  Expenses:Transport:Train

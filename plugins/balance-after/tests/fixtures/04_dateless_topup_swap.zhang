@@ -1,0 +1,27 @@
+option "features.plugin" "true"
+option "operating_currency" "JPY"
+
+plugin "plugins/balance_after.lua"
+
+2026-12-01 00:00:00 open Assets:Transit:Suica JPY
+2026-12-01 00:00:00 open Assets:Cash JPY
+2026-12-01 00:00:00 open Expenses:Transport:Train JPY
+2026-12-01 00:00:00 open Equity:Opening JPY
+
+2026-12-23 18:00:00 * "Opening balance"
+  Assets:Transit:Suica 1000 JPY
+    balance_after: "1000 JPY"
+  Equity:Opening
+
+; Real chronological order on 2026-12-24:
+;   1. 08:30:00 train ride -210 JPY -> receipt says 790 JPY
+;   2. later top-up +1000 JPY (entered without time -> sorts at 00:00:00) -> receipt says 1790 JPY
+2026-12-24 * "Station Kiosk" "Suica top-up"
+  Assets:Transit:Suica 1000 JPY
+    balance_after: "1790 JPY"
+  Assets:Cash -1000 JPY
+
+2026-12-24 08:30:00 * "JR East" "Morning ride"
+  Assets:Transit:Suica -210 JPY
+    balance_after: "790 JPY"
+  Expenses:Transport:Train

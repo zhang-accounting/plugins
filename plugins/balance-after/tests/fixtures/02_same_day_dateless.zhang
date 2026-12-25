@@ -1,0 +1,29 @@
+option "features.plugin" "true"
+option "operating_currency" "JPY"
+
+plugin "plugins/balance_after.lua"
+
+2026-12-01 open Assets:Transit:PASMO JPY
+2026-12-01 open Expenses:Transport:Train JPY
+2026-12-01 open Expenses:Food JPY
+2026-12-01 open Equity:Opening JPY
+
+2026-12-01 * "Opening balance"
+  Assets:Transit:PASMO 2500 JPY
+    balance_after: "2500 JPY"
+  Equity:Opening
+
+2026-12-24 * "Metro" "Ride 1"
+  Assets:Transit:PASMO -180 JPY
+    balance_after: "2320 JPY"
+  Expenses:Transport:Train
+
+2026-12-24 * "Coffee Shop" "Coffee"
+  Assets:Transit:PASMO -320 JPY
+    balance_after: "2000 JPY"
+  Expenses:Food
+
+2026-12-24 * "Metro" "Ride 2"
+  Assets:Transit:PASMO -180 JPY
+    balance_after: "1820 JPY"
+  Expenses:Transport:Train

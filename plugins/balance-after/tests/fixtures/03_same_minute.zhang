@@ -1,0 +1,28 @@
+option "features.plugin" "true"
+option "operating_currency" "JPY"
+
+plugin "plugins/balance_after.lua"
+
+2026-12-01 00:00:00 open Assets:Transit:ICOCA JPY
+2026-12-01 00:00:00 open Expenses:Food JPY
+2026-12-01 00:00:00 open Equity:Opening JPY
+
+2026-12-01 00:00:00 * "Opening balance"
+  Assets:Transit:ICOCA 2000 JPY
+    balance_after: "2000 JPY"
+  Equity:Opening
+
+2026-12-24 12:15:00 * "Vending Machine" "Water"
+  Assets:Transit:ICOCA -130 JPY
+    balance_after: "1870 JPY"
+  Expenses:Food
+
+2026-12-24 12:15:00 * "Vending Machine" "Tea"
+  Assets:Transit:ICOCA -150 JPY
+    balance_after: "1720 JPY"
+  Expenses:Food
+
+2026-12-24 12:15:00 * "Bakery" "Pastry"
+  Assets:Transit:ICOCA -220 JPY
+    balance_after: "1500 JPY"
+  Expenses:Food
