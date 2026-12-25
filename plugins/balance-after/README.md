@@ -7,6 +7,11 @@ Unlike standalone `balance` directives—which are evaluated at a timestamp and 
 ## Requirements
 
 - Zhang `>= 0.3.5` (or a build containing general-ledger analyzer support where analyzers with empty `consumes` and `open_meta` run automatically).
+  - **Important:** Zhang `0.3.4` and earlier **silently skip** analyzers whose `consumes` and `open_meta` are empty, producing 0 rows in `#balance_after_checks` and 0 errors even when mismatches exist. After enabling the plugin, verify it is active by running:
+    ```sql
+    SELECT count(*) FROM #balance_after_checks
+    ```
+    which should return a non-zero count once at least one posting has `balance_after` metadata.
 - `option "features.plugin" "true"` enabled in the ledger.
 - Runs under Zhang's default `--plugins read` policy (no network, file, or write permissions needed).
 
@@ -35,7 +40,7 @@ plugin "plugins/balance_after.lua"
 
 ## Usage
 
-Attach `balance_after` metadata (second-level indentation under the posting) to any posting where your receipt or statement shows the remaining balance after that transaction:
+Attach `balance_after` metadata at the **posting level** (second-level indentation directly under the posting—4 spaces in standard formatting) wherever your receipt or statement shows the remaining balance after that transaction. Writing `balance_after` at the transaction level (first-level indentation) is ignored because it does not identify which posting's account is being checked.
 
 ```zhang
 option "features.plugin" "true"
@@ -92,7 +97,7 @@ Checkpoints are grouped by `(account, commodity)` and evaluated in ledger order 
 
 - **Last matching checkpoint**: Mismatch messages include the date (and location when available) of the last `ok` checkpoint, narrowing down the exact window where a missing or erroneous entry occurred.
 - **Same-day order swap**: If the discrepancy matches another transaction on the same account, commodity, and date (so moving it before or after the failing transaction eliminates the difference), the diagnostic names that transaction and suggests adjusting timestamps/seconds.
-- **Suspected single-point typo / OCR error**: If a `diverged` checkpoint is immediately followed by an `ok` checkpoint (and no same-day swap explains it), the diagnostic hints that the `balance_after` value itself may have a typo or receipt OCR mistake.
+- **Suspected single-point typo / OCR error**: If a `diverged` checkpoint is immediately followed by an `ok` checkpoint (with no same-day swap explaining it and no `pad` transaction reconciling the gap in between), the diagnostic hints that the `balance_after` value itself may have a typo or receipt OCR mistake.
 
 ## Querying `#balance_after_checks`
 
@@ -135,7 +140,7 @@ WHERE status != 'ok'
 
 ## Beancount Compatibility
 
-The plugin works on `.bean` ledgers loaded by Zhang as well, following Beancount's posting metadata attachment rules and day ordering. Note that Beancount's `bean-check` does not accept metadata lines under `plugin` directives, so keep default settings (`plugin "plugins/balance_after.lua"` without metadata lines) if you also validate the same file with `bean-check`.
+`balance-after` works on `.bean` ledgers loaded by **Zhang**, following Beancount's posting metadata attachment rules and day ordering. Note that native Python Beancount (`bean-check`) treats every `plugin` directive as a Python module import and will reject `plugin "plugins/balance_after.lua"`, so ledgers declaring this plugin are intended to be checked with Zhang rather than `bean-check`.
 
 ## Diagnostics Reference
 

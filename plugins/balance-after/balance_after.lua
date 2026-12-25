@@ -397,25 +397,113 @@ local function query_same_day_txns(accounts_list, dates_list)
   return by_day
 end
 
+local function query_pad_seqs(accounts_list)
+  -- Map: account .. "\0" .. commodity -> sorted list of seq integers for flag='P' padding postings.
+  local pads = {}
+  if #accounts_list == 0 then
+    return pads
+  end
+  local result = zhang.query_params(
+    "SELECT account, currency, seq WHERE account IN :accounts AND flag = 'P'",
+    { accounts = zhang.set(accounts_list) }
+  )
+  for _, row in ipairs(result.rows) do
+    local account, commodity, seq = row[1], row[2], row[3]
+    if type(account) == "string" and type(commodity) == "string" and type(seq) == "number" then
+      local key = account .. "\0" .. commodity
+      local list = pads[key]
+      if not list then
+        list = {}
+        pads[key] = list
+      end
+      list[#list + 1] = seq
+    end
+  end
+  return pads
+end
+
+local function has_pad_between(pads_map, account, commodity, after_seq, before_seq)
+  local list = pads_map[account .. "\0" .. commodity]
+  if not list then return false end
+  for _, seq in ipairs(list) do
+    if seq > after_seq and seq < before_seq then
+      return true
+    end
+  end
+  return false
+end
+
 -- Find a same-day transaction on the same (account, commodity, date) whose reordering
--- relative to `cp` would eliminate `cp.difference` exactly.
+-- relative to `cp` would eliminate `cp.difference` without breaking `other`'s own checkpoint
+-- or leaving a later checkpoint carrying the same discrepancy.
 -- Returns (other_txn, direction) where direction is "after" or "before", or nil.
-local function find_same_day_swap(cp, same_day_map)
+local function find_same_day_swap(cp, same_day_map, chain, chain_by_txn)
+  if cp.status ~= "diverged" then return nil end
+
   local day_key = cp.account .. "\0" .. cp.commodity .. "\0" .. cp.date
   local list = same_day_map[day_key]
   if not list then return nil end
 
+  local cp_txn_amount = ZERO
+  for _, entry in ipairs(list) do
+    if entry.txn_id == cp.txn_id then
+      cp_txn_amount = entry.amount
+      break
+    end
+  end
+
   local neg_diff = d.neg(cp.difference)
   for _, other in ipairs(list) do
     if other.txn_id ~= cp.txn_id then
+      local direction = nil
+      local other_new_actual = nil
+
       if other.seq < cp.seq and d.cmp(other.amount, cp.difference) == 0 then
-        -- `other` is currently before `cp`; moving `other` after `cp` subtracts `other.amount`,
-        -- shifting actual by -other.amount = -difference -> 0.
-        return other, "after"
+        -- `other` is currently before `cp`; moving `other` immediately after `cp` shifts cp's
+        -- balance by -other.amount = -difference -> 0, and puts `other` at `cp.actual`.
+        direction = "after"
+        other_new_actual = cp.actual
       elseif other.seq > cp.seq and d.cmp(other.amount, neg_diff) == 0 then
-        -- `other` is currently after `cp`; moving `other` before `cp` adds `other.amount`,
-        -- shifting actual by +other.amount = -difference -> 0.
-        return other, "before"
+        -- `other` is currently after `cp`; moving `other` immediately before `cp` shifts cp's
+        -- balance by +other.amount = -difference -> 0, and puts `other` at
+        -- (cp.actual - cp_txn_amount) + other.amount.
+        direction = "before"
+        other_new_actual = d.add(d.sub(cp.actual, cp_txn_amount), other.amount)
+      end
+
+      if direction then
+        -- Guard 1: if `other` also has checkpoint(s) on this (account, commodity),
+        -- moving `other` must reconcile `other`'s expected balance too.
+        local valid = true
+        local other_cps = chain_by_txn[other.txn_id]
+        if other_cps then
+          for _, ocp in ipairs(other_cps) do
+            if d.cmp(other_new_actual, ocp.expected) ~= 0 then
+              valid = false
+              break
+            end
+          end
+        end
+
+        -- Guard 2: reordering `cp` and `other` does not change the running balance after
+        -- max(cp.seq, other.seq). If the next checkpoint after both still carries the exact
+        -- same discrepancy, swapping `cp` and `other` cannot be the root cause.
+        if valid then
+          local max_seq = cp.seq > other.seq and cp.seq or other.seq
+          for idx = cp.chain_idx + 1, #chain do
+            local nxt = chain[idx]
+            if nxt.seq > max_seq then
+              if d.cmp(nxt.difference, cp.difference) == 0 then
+                valid = false
+              end
+              break
+            end
+          end
+        end
+
+        if valid then
+          return other, direction
+        end
       end
     end
   end
@@ -547,13 +635,26 @@ function M.analyze(_input)
 
   local mismatch_accounts = {}
   local mismatch_dates = {}
+  local typo_candidate_accounts = {}
+  local chains_by_txn = {}
 
-  for _, chain in pairs(chains) do
+  for chain_key, chain in pairs(chains) do
     local prev_diff = ZERO
     local prev_match = nil
+    local by_txn = {}
+    chains_by_txn[chain_key] = by_txn
 
     for i = 1, #chain do
       local cp = chain[i]
+      cp.chain_key = chain_key
+      cp.chain_idx = i
+      local list_for_txn = by_txn[cp.txn_id]
+      if not list_for_txn then
+        list_for_txn = {}
+        by_txn[cp.txn_id] = list_for_txn
+      end
+      list_for_txn[#list_for_txn + 1] = cp
+
       local inv = balances[cp.txn_id .. "\0" .. cp.account]
       local actual = inventory_amount(inv, cp.commodity)
       local diff = d.sub(actual, cp.expected)
@@ -590,14 +691,17 @@ function M.analyze(_input)
         mismatch_accounts[cp.account] = true
         mismatch_dates[cp.date] = true
         if cp.status == "diverged" and chain[i + 1] and chain[i + 1].status == "ok" then
-          cp.next_match_date = chain[i + 1].date
+          cp.next_match = chain[i + 1]
+          typo_candidate_accounts[cp.account] = true
         end
       end
     end
   end
 
-  -- 5. Only if there are reported mismatches, query same-day transactions for ordering-swap hints.
+  -- 5. Only if there are reported mismatches, query same-day transactions (for ordering-swap hints)
+  -- and padding transactions (to avoid misdiagnosing pad-reconciled gaps as single-point typos).
   local same_day_map = query_same_day_txns(sorted_keys(mismatch_accounts), sorted_keys(mismatch_dates))
+  local pad_seqs_map = query_pad_seqs(sorted_keys(typo_candidate_accounts))
 
   -- 6. Build diagnostics and #balance_after_checks rows in ledger order.
   local rows = {}
@@ -642,17 +746,22 @@ function M.analyze(_input)
         msg = msg .. " This discrepancy carried over from an earlier divergence."
       end
 
-      local swap_txn, swap_dir = find_same_day_swap(cp, same_day_map)
+      local swap_txn, swap_dir = find_same_day_swap(
+        cp,
+        same_day_map,
+        chains[cp.chain_key],
+        chains_by_txn[cp.chain_key]
+      )
       if swap_txn then
         msg = msg .. fmt(
           " Hint: moving same-day transaction %s %s this transaction would reconcile the balance (adjust timestamps/seconds if order is swapped).",
           format_txn_label(swap_txn),
           swap_dir
         )
-      elseif cp.next_match_date then
+      elseif cp.next_match and not has_pad_between(pad_seqs_map, cp.account, cp.commodity, cp.seq, cp.next_match.seq) then
         msg = msg .. fmt(
           " Hint: the next checkpoint on %s matches the ledger balance, so this %s value may be a typo or receipt OCR error.",
-          cp.next_match_date,
+          cp.next_match.date,
           cfg.meta_key
         )
       end

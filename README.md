@@ -38,6 +38,14 @@ Make sure plugins are enabled in your ledger:
 option "features.plugin" "true"
 ```
 
+> **Note on minimum Zhang version:** `balance-after` is a general-ledger analyzer (empty `consumes` and `open_meta`) and requires Zhang `>= 0.3.5`. Older releases (`<= 0.3.4`) silently skip general-ledger analyzers and report 0 checks and 0 errors. After loading your ledger, verify the plugin ran with:
+>
+> ```sql
+> SELECT count(*) FROM #balance_after_checks
+> ```
+>
+> which must return a non-zero count once at least one posting carries `balance_after`.
+
 You can also copy a plugin's `.lua` file directly into your ledger directory (for example `plugins/balance_after.lua`) and load it by relative path:
 
 ```zhang

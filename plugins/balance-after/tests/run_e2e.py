@@ -366,10 +366,18 @@ def test_04_dateless_topup_swap(zhang_bin: str):
             assert len(plugin_errs) == 2, f"Expected 2 mismatch errors, got {plugin_errs}"
             assert len(builtin_errors) == 2
 
-            # Both diagnostics must emit same-day order-swap hints naming the other transaction and direction.
+            # Both diagnostics must emit full same-day order-swap hints naming the other transaction and exact direction.
             msgs = [e["metas_dict"]["message"] for e in plugin_errs]
-            assert any("before this transaction" in m and "JR East" in m for m in msgs), f"Missing 'before' swap hint: {msgs}"
-            assert any("after this transaction" in m and "Station Kiosk" in m for m in msgs), f"Missing 'after' swap hint: {msgs}"
+            assert any(
+                'moving same-day transaction "JR East | Morning ride" (08:30:00, -210 JPY) before this transaction would reconcile'
+                in m
+                for m in msgs
+            ), f"Missing full 'before' swap hint: {msgs}"
+            assert any(
+                'moving same-day transaction "Station Kiosk | Suica top-up" (00:00:00, +1000 JPY) after this transaction would reconcile'
+                in m
+                for m in msgs
+            ), f"Missing full 'after' swap hint: {msgs}"
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -499,6 +507,10 @@ def test_09_pad_recovery(zhang_bin: str):
             assert pasmo[2]["actual"] == "650"
             plugin_errs = [e for e in errors if e["kind"] == "PluginError"]
             assert len(plugin_errs) == 2
+            # M4: pad-reconciled gaps must not be misdiagnosed as single-point receipt typos/OCR errors.
+            for err in plugin_errs:
+                msg = err["metas_dict"]["message"]
+                assert "typo or receipt OCR error" not in msg, f"Pad recovery emitted false typo/OCR hint: {msg}"
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -537,7 +549,46 @@ def test_11_custom_meta_key(zhang_bin: str):
         shutil.rmtree(d, ignore_errors=True)
 
 
-def test_12_benchmark_5000_txns(zhang_bin: str):
+def test_12_anti_example_missing_commute(zhang_bin: str):
+    d, entry = setup_ledger_from_fixture("12_anti_example_missing_commute.zhang")
+    try:
+        with ZhangServer(zhang_bin, d, entry) as srv:
+            checks, errors, _ = fetch_state(srv)
+            assert_no_plugin_failure(errors)
+            assert len(checks) == 6
+            suica = [c for c in checks if c["account"] == "Assets:Transit:Suica"]
+            pasmo = [c for c in checks if c["account"] == "Assets:Transit:PASMO"]
+            assert [c["status"] for c in suica] == ["ok", "diverged", "carried"]
+            assert [c["status"] for c in pasmo] == ["ok", "diverged", "carried"]
+            plugin_errs = [e for e in errors if e["kind"] == "PluginError"]
+            assert len(plugin_errs) == 2, f"Expected 2 diverged errors, got {plugin_errs}"
+            for err in plugin_errs:
+                msg = err["metas_dict"]["message"]
+                assert "moving same-day transaction" not in msg, f"False same-day swap hint on missing commute: {msg}"
+                assert "would reconcile" not in msg, f"False reconcile hint on missing commute: {msg}"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_13_anti_example_duplicate_txn(zhang_bin: str):
+    d, entry = setup_ledger_from_fixture("13_anti_example_duplicate_txn.zhang")
+    try:
+        with ZhangServer(zhang_bin, d, entry) as srv:
+            checks, errors, _ = fetch_state(srv)
+            assert_no_plugin_failure(errors)
+            assert len(checks) == 3
+            assert [c["status"] for c in checks] == ["ok", "ok", "diverged"]
+            assert checks[2]["difference"] == "-210"
+            plugin_errs = [e for e in errors if e["kind"] == "PluginError"]
+            assert len(plugin_errs) == 1, f"Expected 1 diverged error on duplicate txn, got {plugin_errs}"
+            msg = plugin_errs[0]["metas_dict"]["message"]
+            assert "moving same-day transaction" not in msg, f"False same-day swap hint on duplicate txn: {msg}"
+            assert "would reconcile" not in msg, f"False reconcile hint on duplicate txn: {msg}"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_14_benchmark_5000_txns(zhang_bin: str):
     tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="zhang-ba-bench-"))
     try:
         plugins_dir = tmpdir / "plugins"
@@ -613,9 +664,11 @@ def main():
         ("09_pad_recovery", test_09_pad_recovery),
         ("10_beancount_dialect", test_10_beancount_dialect),
         ("11_custom_meta_key", test_11_custom_meta_key),
+        ("12_anti_example_missing_commute", test_12_anti_example_missing_commute),
+        ("13_anti_example_duplicate_txn", test_13_anti_example_duplicate_txn),
     ]
     if not args.skip_bench:
-        tests.append(("12_benchmark_5000_txns", test_12_benchmark_5000_txns))
+        tests.append(("14_benchmark_5000_txns", test_14_benchmark_5000_txns))
 
     bench_result = None
     failed = 0
@@ -624,7 +677,7 @@ def main():
         try:
             res = fn(args.zhang_bin)
             elapsed_ms = (time.monotonic() - t0) * 1000.0
-            if name == "12_benchmark_5000_txns":
+            if name == "14_benchmark_5000_txns":
                 bench_result = res
             print(f"[PASS] {name} ({elapsed_ms:.1f} ms)")
         except Exception as exc:

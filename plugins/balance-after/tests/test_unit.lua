@@ -190,6 +190,8 @@ mock_query_handler = function(bql, _params)
     }
   elseif bql:find("FROM #entries") then
     return { rows = { { "t1", "main.zhang" }, { "t2", "main.zhang" }, { "t3", "main.zhang" } } }
+  elseif bql:find("flag = 'P'") then
+    return { rows = {} }
   elseif bql:find("sum%(number%)") then
     return { rows = {} }
   end
@@ -200,7 +202,7 @@ local out_typo = M.analyze({})
 assert(#out_typo.diagnostics == 1)
 assert(out_typo.diagnostics[1].message:find("typo or receipt OCR error", 1, true), "missing typo hint")
 
--- 5. Same-day ordering swap hint
+-- 5. Same-day ordering swap hint (strong assertions on full direction + amount phrases, M1)
 mock_query_handler = function(bql, _params)
   if bql:find("WHERE meta%(:key%) IS NOT NULL") then
     return {
@@ -218,6 +220,8 @@ mock_query_handler = function(bql, _params)
     }
   elseif bql:find("FROM #entries") then
     return { rows = { { "t1", "main.zhang" }, { "t2", "main.zhang" } } }
+  elseif bql:find("flag = 'P'") then
+    return { rows = {} }
   elseif bql:find("sum%(number%)") then
     return {
       rows = {
@@ -231,7 +235,184 @@ end
 
 local out_swap = M.analyze({})
 assert(#out_swap.diagnostics == 2)
-assert(out_swap.diagnostics[1].message:find("before this transaction", 1, true), "missing before swap hint")
-assert(out_swap.diagnostics[2].message:find("after this transaction", 1, true), "missing after swap hint")
+assert(
+  out_swap.diagnostics[1].message:find('(08:30:00, -210 JPY) before this transaction would reconcile', 1, true),
+  "missing full before swap hint: " .. out_swap.diagnostics[1].message
+)
+assert(
+  out_swap.diagnostics[2].message:find('(00:00:00, +1000 JPY) after this transaction would reconcile', 1, true),
+  "missing full after swap hint: " .. out_swap.diagnostics[2].message
+)
+
+-- 6. H1 Anti-example A: missing -210 prior day + same-day round-trip (-210 morning, -210 evening)
+-- Must NOT emit a same-day swap hint (both with evening checkpoint and with next-day carried checkpoint).
+mock_config = {}
+mock_query_handler = function(bql, _params)
+  if bql:find("WHERE meta%(:key%) IS NOT NULL") then
+    return {
+      rows = {
+        -- Account 1: evening has checkpoint (Guard 1 blocks)
+        { "a1", 1, "2026-12-20", "09:00:00", "Assets:Transit:Suica", 0, "JPY", { { key = "balance_after", value = "3000 JPY" } } },
+        { "a2", 2, "2026-12-22", "08:30:00", "Assets:Transit:Suica", 0, "JPY", { { key = "balance_after", value = "2580 JPY" } } },
+        { "a3", 3, "2026-12-22", "18:30:00", "Assets:Transit:Suica", 0, "JPY", { { key = "balance_after", value = "2370 JPY" } } },
+        -- Account 2: evening has no checkpoint, next day carries +210 (Guard 2 blocks)
+        { "b1", 4, "2026-12-20", "09:00:00", "Assets:Transit:PASMO", 0, "JPY", { { key = "balance_after", value = "3000 JPY" } } },
+        { "b2", 5, "2026-12-22", "08:30:00", "Assets:Transit:PASMO", 0, "JPY", { { key = "balance_after", value = "2580 JPY" } } },
+        { "b4", 7, "2026-12-23", "08:30:00", "Assets:Transit:PASMO", 0, "JPY", { { key = "balance_after", value = "2160 JPY" } } },
+      },
+    }
+  elseif bql:find("last%(units%(account_balance%)%)") then
+    return {
+      rows = {
+        { "a1", "Assets:Transit:Suica", { positions = { { units = { number = "3000", currency = "JPY" } } } } },
+        { "a2", "Assets:Transit:Suica", { positions = { { units = { number = "2790", currency = "JPY" } } } } },
+        { "a3", "Assets:Transit:Suica", { positions = { { units = { number = "2580", currency = "JPY" } } } } },
+        { "b1", "Assets:Transit:PASMO", { positions = { { units = { number = "3000", currency = "JPY" } } } } },
+        { "b2", "Assets:Transit:PASMO", { positions = { { units = { number = "2790", currency = "JPY" } } } } },
+        { "b4", "Assets:Transit:PASMO", { positions = { { units = { number = "2370", currency = "JPY" } } } } },
+      },
+    }
+  elseif bql:find("FROM #entries") then
+    return { rows = {} }
+  elseif bql:find("flag = 'P'") then
+    return { rows = {} }
+  elseif bql:find("sum%(number%)") then
+    return {
+      rows = {
+        { "a2", 2, "2026-12-22", "08:30:00", "Assets:Transit:Suica", "JPY", "-210", "JR East", "Morning" },
+        { "a3", 3, "2026-12-22", "18:30:00", "Assets:Transit:Suica", "JPY", "-210", "JR East", "Evening" },
+        { "b2", 5, "2026-12-22", "08:30:00", "Assets:Transit:PASMO", "JPY", "-210", "Metro", "Morning" },
+        { "b3", 6, "2026-12-22", "18:30:00", "Assets:Transit:PASMO", "JPY", "-210", "Metro", "Evening" },
+      },
+    }
+  end
+  error("Unexpected query: " .. bql)
+end
+
+local out_anti_a = M.analyze({})
+assert(#out_anti_a.diagnostics == 2, "expected 2 diverged diagnostics for anti-example A")
+for _, diag in ipairs(out_anti_a.diagnostics) do
+  assert(not diag.message:find("moving same-day transaction", 1, true), "false swap hint on anti-example A: " .. diag.message)
+  assert(not diag.message:find("would reconcile", 1, true), "false reconcile hint on anti-example A: " .. diag.message)
+end
+
+-- 7. H1 Anti-example B: same transaction duplicated on the same day with identical amount and balance_after
+mock_config = {}
+mock_query_handler = function(bql, _params)
+  if bql:find("WHERE meta%(:key%) IS NOT NULL") then
+    return {
+      rows = {
+        { "d1", 1, "2026-12-20", "09:00:00", "Assets:Transit:Suica", 0, "JPY", { { key = "balance_after", value = "1000 JPY" } } },
+        { "d2", 2, "2026-12-24", "08:30:00", "Assets:Transit:Suica", 0, "JPY", { { key = "balance_after", value = "790 JPY" } } },
+        { "d3", 3, "2026-12-24", "08:30:00", "Assets:Transit:Suica", 0, "JPY", { { key = "balance_after", value = "790 JPY" } } },
+      },
+    }
+  elseif bql:find("last%(units%(account_balance%)%)") then
+    return {
+      rows = {
+        { "d1", "Assets:Transit:Suica", { positions = { { units = { number = "1000", currency = "JPY" } } } } },
+        { "d2", "Assets:Transit:Suica", { positions = { { units = { number = "790", currency = "JPY" } } } } },
+        { "d3", "Assets:Transit:Suica", { positions = { { units = { number = "580", currency = "JPY" } } } } },
+      },
+    }
+  elseif bql:find("FROM #entries") then
+    return { rows = {} }
+  elseif bql:find("flag = 'P'") then
+    return { rows = {} }
+  elseif bql:find("sum%(number%)") then
+    return {
+      rows = {
+        { "d2", 2, "2026-12-24", "08:30:00", "Assets:Transit:Suica", "JPY", "-210", "JR East", "Morning ride" },
+        { "d3", 3, "2026-12-24", "08:30:00", "Assets:Transit:Suica", "JPY", "-210", "JR East", "Morning ride" },
+      },
+    }
+  end
+  error("Unexpected query: " .. bql)
+end
+
+local out_anti_b = M.analyze({})
+assert(#out_anti_b.diagnostics == 1, "expected 1 diverged diagnostic for duplicate txn")
+assert(
+  not out_anti_b.diagnostics[1].message:find("moving same-day transaction", 1, true),
+  "false swap hint on duplicate txn: " .. out_anti_b.diagnostics[1].message
+)
+
+-- 8. M4: pad transaction (flag='P') between diverged and ok suppresses typo/OCR hint
+mock_config = {}
+mock_query_handler = function(bql, _params)
+  if bql:find("WHERE meta%(:key%) IS NOT NULL") then
+    return {
+      rows = {
+        { "p1", 1, "2026-12-01", "00:00:00", "Assets:Transit:Suica", 0, "JPY", { { key = "balance_after", value = "1000 JPY" } } },
+        { "p2", 2, "2026-12-02", "00:00:00", "Assets:Transit:Suica", 0, "JPY", { { key = "balance_after", value = "700 JPY" } } },
+        { "p4", 4, "2026-12-04", "00:00:00", "Assets:Transit:Suica", 0, "JPY", { { key = "balance_after", value = "550 JPY" } } },
+      },
+    }
+  elseif bql:find("last%(units%(account_balance%)%)") then
+    return {
+      rows = {
+        { "p1", "Assets:Transit:Suica", { positions = { { units = { number = "1000", currency = "JPY" } } } } },
+        { "p2", "Assets:Transit:Suica", { positions = { { units = { number = "800", currency = "JPY" } } } } },
+        { "p4", "Assets:Transit:Suica", { positions = { { units = { number = "550", currency = "JPY" } } } } },
+      },
+    }
+  elseif bql:find("FROM #entries") then
+    return { rows = {} }
+  elseif bql:find("flag = 'P'") then
+    return { rows = { { "Assets:Transit:Suica", "JPY", 3 } } }
+  elseif bql:find("sum%(number%)") then
+    return { rows = {} }
+  end
+  error("Unexpected query: " .. bql)
+end
+
+local out_pad = M.analyze({})
+assert(#out_pad.diagnostics == 1)
+assert(
+  not out_pad.diagnostics[1].message:find("typo or receipt OCR error", 1, true),
+  "pad recovery must not emit typo/OCR hint: " .. out_pad.diagnostics[1].message
+)
+
+-- 9. L1: invalid report config emits BalanceAfterInvalid on plugin and falls back to "first";
+-- diverged followed by another diverged (not ok) must NOT emit typo/OCR hint.
+mock_config = { report = "invalid-mode" }
+mock_query_handler = function(bql, _params)
+  if bql:find("WHERE meta%(:key%) IS NOT NULL") then
+    return {
+      rows = {
+        { "r1", 1, "2026-12-20", "09:00:00", "Assets:Transit:Suica", 0, "JPY", { { key = "balance_after", value = "1000 JPY" } } },
+        { "r2", 2, "2026-12-21", "09:00:00", "Assets:Transit:Suica", 0, "JPY", { { key = "balance_after", value = "800 JPY" } } },
+        { "r3", 3, "2026-12-22", "09:00:00", "Assets:Transit:Suica", 0, "JPY", { { key = "balance_after", value = "700 JPY" } } },
+        { "r4", 4, "2026-12-23", "09:00:00", "Assets:Transit:Suica", 0, "JPY", { { key = "balance_after", value = "600 JPY" } } },
+      },
+    }
+  elseif bql:find("last%(units%(account_balance%)%)") then
+    return {
+      rows = {
+        { "r1", "Assets:Transit:Suica", { positions = { { units = { number = "1000", currency = "JPY" } } } } },
+        { "r2", "Assets:Transit:Suica", { positions = { { units = { number = "900", currency = "JPY" } } } } },
+        { "r3", "Assets:Transit:Suica", { positions = { { units = { number = "900", currency = "JPY" } } } } },
+        { "r4", "Assets:Transit:Suica", { positions = { { units = { number = "800", currency = "JPY" } } } } },
+      },
+    }
+  elseif bql:find("FROM #entries") then
+    return { rows = {} }
+  elseif bql:find("flag = 'P'") then
+    return { rows = {} }
+  elseif bql:find("sum%(number%)") then
+    return { rows = {} }
+  end
+  error("Unexpected query: " .. bql)
+end
+
+local out_l1 = M.analyze({})
+-- r1: ok, r2: diverged (+100), r3: diverged (+200), r4: carried (+200, suppressed by fallback to "first")
+-- Plus 1 BalanceAfterInvalid on plugin for invalid report option -> 3 diagnostics total.
+assert(#out_l1.diagnostics == 3, "expected 1 config invalid + 2 diverged diagnostics, got " .. #out_l1.diagnostics)
+assert(out_l1.diagnostics[1].kind == "BalanceAfterInvalid" and out_l1.diagnostics[1].target.plugin == true)
+assert(out_l1.diagnostics[2].kind == "BalanceAfterMismatch" and out_l1.diagnostics[2].target.txn == "r2")
+assert(out_l1.diagnostics[3].kind == "BalanceAfterMismatch" and out_l1.diagnostics[3].target.txn == "r3")
+assert(not out_l1.diagnostics[2].message:find("typo or receipt OCR error", 1, true), "diverged->diverged must not emit typo hint")
+assert(not out_l1.diagnostics[3].message:find("typo or receipt OCR error", 1, true), "diverged->carried must not emit typo hint")
 
 print("[PASS] All Lua 5.4 unit tests passed!")
