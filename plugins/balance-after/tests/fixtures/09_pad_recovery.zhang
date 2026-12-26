@@ -1,0 +1,51 @@
+option "features.plugin" "true"
+option "operating_currency" "JPY"
+
+plugin "plugins/balance_after.lua"
+
+2026-12-01 open Assets:Transit:Suica JPY
+2026-12-01 open Assets:Transit:PASMO JPY
+2026-12-01 open Expenses:Transport:Train JPY
+2026-12-01 open Expenses:Misc JPY
+2026-12-01 open Equity:Opening JPY
+
+; --- Account 1: recovery via `balance ... with pad` ---
+2026-12-01 * "Suica opening"
+  Assets:Transit:Suica 1000 JPY
+    balance_after: "1000 JPY"
+  Equity:Opening
+
+; Missing 100 JPY spend -> diverges (+100 over)
+2026-12-02 * "Suica ride"
+  Assets:Transit:Suica -200 JPY
+    balance_after: "700 JPY"
+  Expenses:Transport:Train
+
+2026-12-03 balance Assets:Transit:Suica 700 JPY with pad Expenses:Misc
+
+; Recovers to ok after padding
+2026-12-04 * "Suica ride after pad"
+  Assets:Transit:Suica -150 JPY
+    balance_after: "550 JPY"
+  Expenses:Transport:Train
+
+; --- Account 2: recovery via standalone `pad` + `balance` ---
+2026-12-01 * "PASMO opening"
+  Assets:Transit:PASMO 1000 JPY
+    balance_after: "1000 JPY"
+  Equity:Opening
+
+; Missing 50 JPY spend -> diverges (+50 over)
+2026-12-02 * "PASMO ride"
+  Assets:Transit:PASMO -200 JPY
+    balance_after: "750 JPY"
+  Expenses:Transport:Train
+
+2026-12-03 pad Assets:Transit:PASMO Expenses:Misc
+2026-12-04 balance Assets:Transit:PASMO 750 JPY
+
+; Recovers to ok after standalone pad
+2026-12-05 * "PASMO ride after pad"
+  Assets:Transit:PASMO -100 JPY
+    balance_after: "650 JPY"
+  Expenses:Transport:Train

@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate-and-test:
+    name: Lua syntax, unit tests, and packaging check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lua 5.4
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lua5.4
+
+      - name: Check Lua 5.4 syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' script; do
+            echo "Checking syntax: ${script}"
+            luac5.4 -p "${script}"
+          done < <(find plugins -name '*.lua' -print0)
+
+      - name: Validate plugin metadata and docs
+        run: python3 scripts/validate_plugins.py
+
+      - name: Run Lua 5.4 unit tests
+        run: lua5.4 plugins/balance-after/tests/test_unit.lua plugins/balance-after/balance_after.lua
+
+      - name: Check Python E2E harness syntax
+        run: python3 -m py_compile scripts/validate_plugins.py plugins/balance-after/tests/run_e2e.py
+
+      - name: Dry-run release packaging and SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -nE 's/^local NAME, VERSION = "balance-after", "([^"]+)"/\1/p' plugins/balance-after/balance_after.lua)"
+          mkdir -p dist-check
+          cp plugins/balance-after/balance_after.lua "dist-check/balance-after-${version}.lua"
+          (
+            cd dist-check
+            sha256sum "balance-after-${version}.lua" > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )

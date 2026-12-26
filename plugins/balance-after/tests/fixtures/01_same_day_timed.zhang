@@ -1,0 +1,29 @@
+option "features.plugin" "true"
+option "operating_currency" "JPY"
+
+plugin "plugins/balance_after.lua"
+
+2026-12-01 00:00:00 open Assets:Transit:Suica JPY
+2026-12-01 00:00:00 open Expenses:Transport:Train JPY
+2026-12-01 00:00:00 open Expenses:Food JPY
+2026-12-01 00:00:00 open Equity:Opening JPY
+
+2026-12-01 00:00:00 * "Opening balance"
+  Assets:Transit:Suica 3000 JPY
+    balance_after: "3000 JPY"
+  Equity:Opening
+
+2026-12-24 08:30:00 * "JR East" "Morning commute"
+  Assets:Transit:Suica -210 JPY
+    balance_after: "2790 JPY"
+  Expenses:Transport:Train
+
+2026-12-24 12:10:00 * "Konbini" "Lunch"
+  Assets:Transit:Suica -580 JPY
+    balance_after: "2210 JPY"
+  Expenses:Food
+
+2026-12-24 19:00:00 * "JR East" "Evening commute"
+  Assets:Transit:Suica -210 JPY
+    balance_after: "2000 JPY"
+  Expenses:Transport:Train

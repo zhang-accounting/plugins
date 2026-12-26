@@ -1,0 +1,23 @@
+option "features.plugin" "true"
+option "operating_currency" "JPY"
+
+plugin "plugins/balance_after.lua"
+
+2026-12-01 open Assets:Transit:Suica JPY
+2026-12-01 open Expenses:Transport:Train JPY
+2026-12-01 open Equity:Opening JPY
+
+2026-12-20 * "Opening"
+  Assets:Transit:Suica  2000 JPY
+    balance_after: "2000 JPY"
+  Equity:Opening
+
+2026-12-21 * "JR East" "Matching ride"
+  Assets:Transit:Suica  -210 JPY
+    balance_after: "1790 JPY"
+  Expenses:Transport:Train
+
+2026-12-22 * "JR East" "Missing prior ride"
+  Assets:Transit:Suica  -200 JPY
+    balance_after: "1490 JPY"
+  Expenses:Transport:Train

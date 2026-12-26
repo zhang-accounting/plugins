@@ -1,0 +1,24 @@
+option "features.plugin" "true"
+option "operating_currency" "JPY"
+
+plugin "plugins/balance_after.lua"
+
+2026-12-01 00:00:00 open Assets:Transit:Suica JPY
+2026-12-01 00:00:00 open Expenses:Transport:Train JPY
+2026-12-01 00:00:00 open Equity:Opening JPY
+
+2026-12-20 09:00:00 * "Opening"
+  Assets:Transit:Suica 1000 JPY
+    balance_after: "1000 JPY"
+  Equity:Opening
+
+; Same transaction accidentally recorded twice with identical amount and balance_after.
+2026-12-24 08:30:00 * "JR East" "Morning ride"
+  Assets:Transit:Suica -210 JPY
+    balance_after: "790 JPY"
+  Expenses:Transport:Train
+
+2026-12-24 08:30:00 * "JR East" "Morning ride"
+  Assets:Transit:Suica -210 JPY
+    balance_after: "790 JPY"
+  Expenses:Transport:Train

@@ -1,0 +1,47 @@
+option "features.plugin" "true"
+option "operating_currency" "JPY"
+
+plugin "plugins/balance_after.lua"
+
+2026-12-01 00:00:00 open Assets:Transit:Suica JPY
+2026-12-01 00:00:00 open Assets:Transit:PASMO JPY
+2026-12-01 00:00:00 open Expenses:Transport:Train JPY
+2026-12-01 00:00:00 open Equity:Opening JPY
+
+; --- Case A1: missing -210 prior day + same-day round-trip (-210 morning & -210 evening, both with checkpoints) ---
+2026-12-20 09:00:00 * "Opening"
+  Assets:Transit:Suica 3000 JPY
+    balance_after: "3000 JPY"
+  Equity:Opening
+
+; Unrecorded -210 JPY occurred on 2026-12-21.
+2026-12-22 08:30:00 * "JR East" "Morning commute"
+  Assets:Transit:Suica -210 JPY
+    balance_after: "2580 JPY"
+  Expenses:Transport:Train
+
+2026-12-22 18:30:00 * "JR East" "Evening commute"
+  Assets:Transit:Suica -210 JPY
+    balance_after: "2370 JPY"
+  Expenses:Transport:Train
+
+; --- Case A2: missing -210 prior day + evening commute has NO checkpoint, next day carries +210 ---
+2026-12-20 09:00:00 * "Opening"
+  Assets:Transit:PASMO 3000 JPY
+    balance_after: "3000 JPY"
+  Equity:Opening
+
+; Unrecorded -210 JPY occurred on 2026-12-21.
+2026-12-22 08:30:00 * "Metro" "Morning commute"
+  Assets:Transit:PASMO -210 JPY
+    balance_after: "2580 JPY"
+  Expenses:Transport:Train
+
+2026-12-22 18:30:00 * "Metro" "Evening commute"
+  Assets:Transit:PASMO -210 JPY
+  Expenses:Transport:Train
+
+2026-12-23 08:30:00 * "Metro" "Next morning"
+  Assets:Transit:PASMO -210 JPY
+    balance_after: "2160 JPY"
+  Expenses:Transport:Train
